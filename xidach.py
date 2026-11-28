@@ -137,11 +137,6 @@ def render_table_image(
     reveal_all: bool = False,
     viewer_id: Optional[int] = None,
 ) -> io.BytesIO:
-    """
-    - Nếu viewer_id is None: vẽ bàn chung (chỉ hiện bài người đã khui hoặc khi reveal_all=True).
-    - Nếu viewer_id == game.host_id: Nhà cái thấy bài mình, còn người chơi khác (chưa khui) thấy mặt sau.
-    - Nếu viewer_id là người chơi thường: người đó thấy bài mình, còn Nhà cái và người chơi khác (chưa khui) thấy mặt sau.
-    """
     player_count = max(1, len(game.players))
     width = 860
     height = 250 + player_count * 125
@@ -166,13 +161,17 @@ def render_table_image(
 
     f_section = _load_font(22, bold=True)
     f_name = _load_font(20, bold=True)
-    f_points = _load_font(24, bold=True)
+    f_points = _load_font(22, bold=True)
     f_sub = _load_font(15, bold=False)
     f_badge = _load_font(14, bold=True)
 
     can_see_dealer = reveal_all or (viewer_id is not None and viewer_id == game.host_id)
 
-    dealer_title = "NHÀ CÁI (BÀI CỦA BẠN)" if (viewer_id == game.host_id and not reveal_all) else "NHÀ CÁI"
+    dealer_title = (
+        "NHÀ CÁI (BÀI CỦA BẠN)"
+        if (viewer_id == game.host_id and not reveal_all)
+        else "NHÀ CÁI"
+    )
     tw = ctx.textbbox((0, 0), dealer_title, font=f_section)[2]
     ctx.text(((width - tw) // 2, 32), dealer_title, fill="#334155", font=f_section)
 
@@ -186,7 +185,7 @@ def render_table_image(
         _draw_card(img, ctx, start_x + idx * (card_w + gap), 60, show_card, card_w, card_h)
 
     if can_see_dealer and game.dealer.cards:
-        sub_dealer = f"{game.dealer.points()} điểm ({game.dealer.kind().replace('_', ' ').title()})"
+        sub_dealer = f"{game.dealer.points()} nút ({game.dealer.kind().replace('_', ' ').title()})"
     else:
         sub_dealer = f"{len(dealer_cards)} lá · Mặt sau"
     sw = ctx.textbbox((0, 0), sub_dealer, font=f_sub)[2]
@@ -250,7 +249,7 @@ def render_table_image(
         if cards_to_draw:
             pts_x = 46 + len(cards_to_draw) * 74 + 14
             if can_see_player:
-                pts_label = f"{p.hand.points()} điểm ({p.hand.kind().replace('_', ' ').title()})"
+                pts_label = f"{p.hand.points()} nút ({p.hand.kind().replace('_', ' ').title()})"
             else:
                 pts_label = f"{len(cards_to_draw)} lá · Mặt sau"
             ctx.text((pts_x, row_y + 8), pts_label, fill="#D97706", font=f_points)
@@ -343,6 +342,37 @@ async def safe_edit_message(
         pass
 
 
+async def move_board_to_bottom(
+    bot,
+    interaction: discord.Interaction,
+    game: "Game",
+    view: discord.ui.View,
+    content: Optional[str] = None,
+):
+    """Xóa hoặc gỡ nút ở tin nhắn bàn cũ rồi gửi bàn mới xuống cuối kênh."""
+    old_msg = interaction.message
+    channel = interaction.channel
+    if old_msg is not None:
+        try:
+            await old_msg.delete()
+        except discord.HTTPException:
+            try:
+                await old_msg.edit(view=None)
+            except discord.HTTPException:
+                pass
+
+    if channel is not None:
+        try:
+            await channel.send(
+                content=content,
+                embed=create_game_embed(game),
+                view=view,
+                file=build_board_file(bot, game, reveal_all=False),
+            )
+        except discord.HTTPException:
+            pass
+
+
 # ---------- Hiển thị lá bài ----------
 def get_card_display(card: str) -> str:
     rank = card[:-1]
@@ -357,35 +387,55 @@ def get_cards_display(cards: list[str]) -> str:
     return "".join(get_card_display(c) for c in cards)
 
 
-def build_pov_embed(bot, game: "Game", viewer_id: int) -> discord.Embed:
+def build_pov_embed(
+    bot,
+    game: "Game",
+    viewer_id: int,
+    extra_notice: Optional[str] = None,
+) -> discord.Embed:
     if viewer_id == game.host_id:
         hand = game.dealer
+        pts = hand.points()
+        kind_label = hand.kind().replace("_", " ").title()
         role_title = "👑 GÓC NHÌN NHÀ CÁI"
         desc = (
             f"**Bài của bạn (Nhà cái):** {get_cards_display(hand.cards)}\n"
-            f"**Điểm:** **{hand.points()}** · *{hand.kind().replace('_', ' ').title()}*\n"
+            f"**Số nút:** **{pts} nút** · *{kind_label}*\n"
             f"*Bài của các người chơi khác trên ảnh dưới đang để mặt sau (trừ người đã khui).*"
         )
     else:
         player = game.players[viewer_id]
         hand = player.hand
+        pts = hand.points()
+        kind_label = hand.kind().replace("_", " ").title()
         role_title = "🃏 GÓC NHÌN CỦA BẠN"
         desc = (
             f"**Bài của bạn:** {get_cards_display(hand.cards)}\n"
-            f"**Điểm:** **{hand.points()}** · *{hand.kind().replace('_', ' ').title()}*\n"
+            f"**Số nút:** **{pts} nút** · *{kind_label}*\n"
             f"*Bài của Nhà cái và các người chơi khác trên ảnh dưới đều đang để mặt sau.*"
         )
+
+    if extra_notice:
+        desc = f"{extra_notice}\n\n{desc}"
 
     embed = discord.Embed(title=role_title, description=desc, color=discord.Color.pink())
     embed.set_image(url="attachment://goc_nhin_xidach.png")
     return embed
 
 
-async def send_pov_view(bot, interaction: discord.Interaction, game: Game, viewer_id: int):
+async def send_pov_view(
+    bot,
+    interaction: discord.Interaction,
+    game: "Game",
+    viewer_id: int,
+    extra_notice: Optional[str] = None,
+):
     await safe_reply(
         interaction,
-        embed=build_pov_embed(bot, game, viewer_id),
-        file=build_board_file(bot, game, reveal_all=False, viewer_id=viewer_id, filename="goc_nhin_xidach.png"),
+        embed=build_pov_embed(bot, game, viewer_id, extra_notice=extra_notice),
+        file=build_board_file(
+            bot, game, reveal_all=False, viewer_id=viewer_id, filename="goc_nhin_xidach.png"
+        ),
         ephemeral=True,
     )
 
@@ -620,7 +670,7 @@ def create_game_embed(game: Game) -> discord.Embed:
     if current:
         embed.description = (
             f"🔴 **ĐANG DIỄN RA (VÁN #{game.round_num})**\n"
-            f"Lượt của <@{current}> · *Bấm **Xem bài của bạn** để xem bài mình (người khác vẫn thấy mặt sau)*"
+            f"Lượt của <@{current}> · *Bấm **Xem bài của bạn** để xem số nút & bài riêng*"
         )
     else:
         embed.description = (
@@ -641,7 +691,7 @@ def create_final_embed(bot, game: Game) -> discord.Embed:
         description=(
             f"### VÁN #{game.round_num} KẾT THÚC\n"
             f"**Nhà cái ({get_player_name_by_id(bot, game.host_id)}):** {get_cards_display(game.dealer.cards)} — "
-            f"**{game.dealer.points()} điểm** ({game.dealer.kind().replace('_', ' ').title()})"
+            f"**{game.dealer.points()} nút** ({game.dealer.kind().replace('_', ' ').title()})"
         ),
         color=discord.Color.gold(),
     )
@@ -651,7 +701,7 @@ def create_final_embed(bot, game: Game) -> discord.Embed:
         cards_show = get_cards_display(player.hand.cards)
         embed.add_field(
             name=f"👤 {get_player_name_by_id(bot, uid)}",
-            value=f"{cards_show} ({player.hand.points()} điểm)\n➔ {player.outcome_text}",
+            value=f"{cards_show} (**{player.hand.points()} nút**)\n➔ {player.outcome_text}",
             inline=False,
         )
 
@@ -988,34 +1038,44 @@ class PlayerTurnView(discord.ui.View):
         game = self.game
         player = game.players[interaction.user.id]
         draw(player.hand, game.deck)
+        pts = player.hand.points()
 
         if is_busted(player.hand):
             player.stood = True
             await self._disable_all(interaction)
-            await send_pov_view(bot, interaction, game, interaction.user.id)
-            await safe_reply(
+            await send_pov_view(
+                bot,
                 interaction,
-                f"💥 **Quắc!** Bạn đang có **{player.hand.points()} điểm** và tự động dừng lượt.",
-                ephemeral=True,
+                game,
+                interaction.user.id,
+                extra_notice=f"💥 **Quắc!** Bạn hiện có **{pts} nút** và tự động dừng lượt.",
             )
             await advance_turn(bot, interaction, game)
         elif len(player.hand.cards) == 5:
             player.stood = True
             await self._disable_all(interaction)
-            await send_pov_view(bot, interaction, game, interaction.user.id)
-            await safe_reply(
+            await send_pov_view(
+                bot,
                 interaction,
-                f"✨ **Ngũ linh!** Bạn đang có **{player.hand.points()} điểm** và tự động dừng lượt.",
-                ephemeral=True,
+                game,
+                interaction.user.id,
+                extra_notice=f"✨ **Ngũ linh!** Bạn hiện có **{pts} nút** và tự động dừng lượt.",
             )
             await advance_turn(bot, interaction, game)
         else:
-            await send_pov_view(bot, interaction, game, interaction.user.id)
-            await safe_edit_message(
+            await send_pov_view(
+                bot,
                 interaction,
-                embed=create_game_embed(game),
-                view=self,
-                attachments=[build_board_file(bot, game, reveal_all=False)],
+                game,
+                interaction.user.id,
+                extra_notice=f"🃏 Bạn vừa rút bài — hiện có **{pts} nút**.",
+            )
+            await move_board_to_bottom(
+                bot,
+                interaction,
+                game,
+                view=PlayerTurnView(game, interaction.user.id),
+                content=f"🃏 <@{interaction.user.id}> vừa rút bài (đang có **{pts} nút**). Lượt của <@{interaction.user.id}>.",
             )
 
     @discord.ui.button(label="Dừng", style=discord.ButtonStyle.secondary, emoji="✋")
@@ -1026,17 +1086,18 @@ class PlayerTurnView(discord.ui.View):
         bot = interaction.client
         game = self.game
         player = game.players[interaction.user.id]
-        if player.hand.points() < 16:
+        pts = player.hand.points()
+        if pts < 16:
             await safe_reply(
                 interaction,
-                f"⚠️ Bạn mới có **{player.hand.points()} điểm** (dưới 16 điểm). Hãy rút thêm!",
+                f"⚠️ Bạn mới có **{pts} nút** (dưới 16 nút). Hãy rút thêm!",
                 ephemeral=True,
             )
             return
 
         player.stood = True
         await self._disable_all(interaction)
-        await safe_reply(interaction, f"✋ Bạn đã dừng ở **{player.hand.points()} điểm**.", ephemeral=True)
+        await safe_reply(interaction, f"✋ Bạn đã dừng ở **{pts} nút**.", ephemeral=True)
         await advance_turn(bot, interaction, game)
 
 
@@ -1058,8 +1119,8 @@ class RevealSelect(discord.ui.Select):
         reveal_embed = discord.Embed(
             title=f"👁️ NHÀ CÁI KHUI BÀI: {get_player_name_by_id(bot, uid)}",
             description=(
-                f"**Bài người chơi:** {get_cards_display(player.hand.cards)} ({player.hand.points()} điểm)\n"
-                f"**Bài nhà cái:** {get_cards_display(self.game.dealer.cards)} ({self.game.dealer.points()} điểm)\n\n"
+                f"**Bài người chơi:** {get_cards_display(player.hand.cards)} (**{player.hand.points()} nút**)\n"
+                f"**Bài nhà cái:** {get_cards_display(self.game.dealer.cards)} (**{self.game.dealer.points()} nút**)\n\n"
                 f"{outcome}"
             ),
             color=discord.Color.orange(),
@@ -1133,28 +1194,69 @@ class DealerTurnView(discord.ui.View):
         bot = interaction.client or self.bot
         game = self.game
         draw(game.dealer, game.deck)
+        d_pts = game.dealer.points()
 
-        await send_pov_view(bot, interaction, game, game.host_id)
         if is_busted(game.dealer):
-            await safe_reply(interaction, "💥 Nhà cái đã **Quắc**!", ephemeral=True)
+            game.dealer_stood = True
+            await send_pov_view(
+                bot,
+                interaction,
+                game,
+                game.host_id,
+                extra_notice=f"💥 Nhà cái đã **Quắc** (**{d_pts} nút**)! Hãy khui bài hoặc mở cả bàn.",
+            )
+            if interaction.message is not None:
+                try:
+                    await interaction.message.edit(
+                        embed=create_game_embed(game),
+                        view=DealerTurnView(bot, game),
+                        attachments=[build_board_file(bot, game, reveal_all=False)],
+                    )
+                except discord.HTTPException:
+                    pass
         elif len(game.dealer.cards) == 5:
-            await safe_reply(interaction, "✨ Nhà cái đạt **Ngũ linh**!", ephemeral=True)
-
-        if interaction.message is not None:
-            try:
-                await interaction.message.edit(
-                    embed=create_game_embed(game),
-                    view=DealerTurnView(bot, game),
-                    attachments=[build_board_file(bot, game, reveal_all=False)],
-                )
-            except discord.HTTPException:
-                pass
+            game.dealer_stood = True
+            await send_pov_view(
+                bot,
+                interaction,
+                game,
+                game.host_id,
+                extra_notice=f"✨ Nhà cái đạt **Ngũ linh** (**{d_pts} nút**)! Hãy khui bài hoặc mở cả bàn.",
+            )
+            if interaction.message is not None:
+                try:
+                    await interaction.message.edit(
+                        embed=create_game_embed(game),
+                        view=DealerTurnView(bot, game),
+                        attachments=[build_board_file(bot, game, reveal_all=False)],
+                    )
+                except discord.HTTPException:
+                    pass
+        else:
+            await send_pov_view(
+                bot,
+                interaction,
+                game,
+                game.host_id,
+                extra_notice=f"🃏 Nhà cái vừa rút bài — hiện có **{d_pts} nút**.",
+            )
+            await move_board_to_bottom(
+                bot,
+                interaction,
+                game,
+                view=DealerTurnView(bot, game),
+                content=f"🃏 Nhà cái <@{game.host_id}> vừa rút thêm 1 lá bài.",
+            )
 
     @discord.ui.button(label="Dừng rút", style=discord.ButtonStyle.secondary, emoji="✋", row=1)
     async def stand_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         bot = interaction.client or self.bot
         self.game.dealer_stood = True
-        await safe_reply(interaction, "✋ Nhà cái đã dừng rút bài. Bây giờ hãy chọn người chơi để khui hoặc mở cả bàn.", ephemeral=True)
+        await safe_reply(
+            interaction,
+            f"✋ Nhà cái đã dừng rút bài (**{self.game.dealer.points()} nút**). Hãy chọn người chơi để khui hoặc mở cả bàn.",
+            ephemeral=True,
+        )
         if interaction.message is not None:
             try:
                 await interaction.message.edit(
@@ -1304,7 +1406,7 @@ class XiDach(commands.Cog):
             return
         await send_game_status(self.bot, interaction, game)
 
-    @app_commands.command(name="bai", description="Xem bài và điểm riêng của bạn")
+    @app_commands.command(name="bai", description="Xem bài và số nút riêng của bạn")
     async def bai(self, interaction: discord.Interaction):
         game = games.get(interaction.channel_id)
         if not game or not game.started or interaction.user.id not in game.players:
@@ -1312,7 +1414,7 @@ class XiDach(commands.Cog):
             return
         await send_pov_view(self.bot, interaction, game, interaction.user.id)
 
-    @app_commands.command(name="nhacai_bai", description="Nhà cái xem bài riêng của mình")
+    @app_commands.command(name="nhacai_bai", description="Nhà cái xem bài và số nút riêng của mình")
     async def nhacai_bai(self, interaction: discord.Interaction):
         game = games.get(interaction.channel_id)
         if not game or not game.started or interaction.user.id != game.host_id:
@@ -1336,29 +1438,38 @@ class XiDach(commands.Cog):
 
         player = game.players[interaction.user.id]
         draw(player.hand, game.deck)
+        pts = player.hand.points()
 
         if is_busted(player.hand):
             player.stood = True
-            await send_pov_view(self.bot, interaction, game, interaction.user.id)
-            await safe_reply(
+            await send_pov_view(
+                self.bot,
                 interaction,
-                f"💥 **Quắc!** Bạn đang có **{player.hand.points()} điểm** và tự động dừng lượt.",
-                ephemeral=True,
+                game,
+                interaction.user.id,
+                extra_notice=f"💥 **Quắc!** Bạn hiện có **{pts} nút** và tự động dừng lượt.",
             )
             await advance_turn(self.bot, interaction, game)
         elif len(player.hand.cards) == 5:
             player.stood = True
-            await send_pov_view(self.bot, interaction, game, interaction.user.id)
-            await safe_reply(
+            await send_pov_view(
+                self.bot,
                 interaction,
-                f"✨ **Ngũ linh!** Bạn đang có **{player.hand.points()} điểm** và tự động dừng lượt.",
-                ephemeral=True,
+                game,
+                interaction.user.id,
+                extra_notice=f"✨ **Ngũ linh!** Bạn hiện có **{pts} nút** và tự động dừng lượt.",
             )
             await advance_turn(self.bot, interaction, game)
         else:
-            await send_pov_view(self.bot, interaction, game, interaction.user.id)
+            await send_pov_view(
+                self.bot,
+                interaction,
+                game,
+                interaction.user.id,
+                extra_notice=f"🃏 Bạn vừa rút bài — hiện có **{pts} nút**.",
+            )
 
-    @app_commands.command(name="dung", description="Dừng rút bài và giữ điểm hiện tại")
+    @app_commands.command(name="dung", description="Dừng rút bài và giữ số nút hiện tại")
     async def dung(self, interaction: discord.Interaction):
         game = games.get(interaction.channel_id)
         if not game or not game.started:
@@ -1369,16 +1480,17 @@ class XiDach(commands.Cog):
             return
 
         player = game.players[interaction.user.id]
-        if player.hand.points() < 16:
+        pts = player.hand.points()
+        if pts < 16:
             await safe_reply(
                 interaction,
-                f"⚠️ Bạn mới có **{player.hand.points()} điểm** (dưới 16 điểm, chưa đủ tuổi). Hãy rút thêm!",
+                f"⚠️ Bạn mới có **{pts} nút** (dưới 16 nút, chưa đủ tuổi). Hãy rút thêm!",
                 ephemeral=True,
             )
             return
 
         player.stood = True
-        await safe_reply(interaction, f"✋ Bạn đã dừng ở **{player.hand.points()} điểm**.", ephemeral=True)
+        await safe_reply(interaction, f"✋ Bạn đã dừng ở **{pts} nút**.", ephemeral=True)
         await advance_turn(self.bot, interaction, game)
 
     @app_commands.command(name="nhacai_rut", description="Nhà cái tự rút thêm một lá")
@@ -1399,19 +1511,36 @@ class XiDach(commands.Cog):
             return
 
         draw(game.dealer, game.deck)
+        d_pts = game.dealer.points()
 
         if is_busted(game.dealer):
             game.dealer_stood = True
-            await send_pov_view(self.bot, interaction, game, game.host_id)
-            await safe_reply(interaction, "💥 Nhà cái đã **Quắc**!", ephemeral=True)
+            await send_pov_view(
+                self.bot,
+                interaction,
+                game,
+                game.host_id,
+                extra_notice=f"💥 Nhà cái đã **Quắc** (**{d_pts} nút**)! Hãy khui bài hoặc mở cả bàn.",
+            )
             await finish_round_and_reopen_lobby_custom(self.bot, interaction, game)
         elif len(game.dealer.cards) == 5:
             game.dealer_stood = True
-            await send_pov_view(self.bot, interaction, game, game.host_id)
-            await safe_reply(interaction, "✨ Nhà cái đạt **Ngũ linh**!", ephemeral=True)
+            await send_pov_view(
+                self.bot,
+                interaction,
+                game,
+                game.host_id,
+                extra_notice=f"✨ Nhà cái đạt **Ngũ linh** (**{d_pts} nút**)! Hãy khui bài hoặc mở cả bàn.",
+            )
             await finish_round_and_reopen_lobby_custom(self.bot, interaction, game)
         else:
-            await send_pov_view(self.bot, interaction, game, game.host_id)
+            await send_pov_view(
+                self.bot,
+                interaction,
+                game,
+                game.host_id,
+                extra_notice=f"🃏 Nhà cái vừa rút bài — hiện có **{d_pts} nút**.",
+            )
 
     @app_commands.command(name="nhacai_dung", description="Nhà cái dừng rút và công bố kết quả")
     async def nhacai_dung(self, interaction: discord.Interaction):
@@ -1429,7 +1558,7 @@ class XiDach(commands.Cog):
         if game.dealer.points() < 15:
             await safe_reply(
                 interaction,
-                f"⚠️ Nhà cái mới có **{game.dealer.points()} điểm** (dưới 15 điểm, chưa đủ tuổi). Hãy dùng `/nhacai_rut`!",
+                f"⚠️ Nhà cái mới có **{game.dealer.points()} nút** (dưới 15 nút, chưa đủ tuổi). Hãy dùng `/nhacai_rut`!",
                 ephemeral=True,
             )
             return
