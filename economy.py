@@ -15,6 +15,9 @@ from database import (
     update_daily,
 )
 
+MAX_TRANSFER_AMOUNT = 10_000_000_000  # Tối đa 10 tỷ xu
+DAILY_REWARD = 10_000  # Nhận 10,000 xu mỗi 24 giờ
+
 
 def _connect():
     conn = sqlite3.connect(DB_PATH, timeout=30.0)
@@ -27,24 +30,24 @@ def _execute_transfer(sender_id: int, receiver_id: int, amount: int) -> tuple[bo
     ensure_player(receiver_id)
     with closing(_connect()) as conn, conn:
         row = conn.execute(
-            "SELECT balance FROM players WHERE user_id=?",
-            (sender_id,),
+            "SELECT balance FROM players WHERE user_id = ?",
+            (int(sender_id),),
         ).fetchone()
         sender_bal = int(row[0]) if row else 0
         if sender_bal < amount:
             return False, sender_bal
 
         conn.execute(
-            "UPDATE players SET balance=balance-? WHERE user_id=?",
-            (amount, sender_id),
+            "UPDATE players SET balance = balance - ? WHERE user_id = ?",
+            (int(amount), int(sender_id)),
         )
         conn.execute(
-            "UPDATE players SET balance=balance+? WHERE user_id=?",
-            (amount, receiver_id),
+            "UPDATE players SET balance = balance + ? WHERE user_id = ?",
+            (int(amount), int(receiver_id)),
         )
         new_row = conn.execute(
-            "SELECT balance FROM players WHERE user_id=?",
-            (sender_id,),
+            "SELECT balance FROM players WHERE user_id = ?",
+            (int(sender_id),),
         ).fetchone()
         return True, int(new_row[0]) if new_row else sender_bal - amount
 
@@ -127,9 +130,9 @@ class Economy(commands.Cog):
             name="💰 LỆNH KINH TẾ CHUNG",
             value=(
                 "`/balance` - Xem số dư xu và thành tích.\n"
-                "`/daily` - Nhận 5000 xu miễn phí mỗi 24 giờ.\n"
+                f"`/daily` - Nhận {DAILY_REWARD:,} xu miễn phí mỗi 24 giờ.\n"
                 "`/top [kieu]` - Xem bảng xếp hạng (Giàu nhất / Thắng nhiều).\n"
-                "`/chuyentien [nguoinhan] [sotien]` - Chuyển xu cho người khác."
+                "`/chuyentien [nguoinhan] [sotien]` - Chuyển xu cho người khác (tối đa 10 tỷ)."
             ),
             inline=False,
         )
@@ -137,7 +140,7 @@ class Economy(commands.Cog):
             name="🎮 MINI-GAME",
             value=(
                 "**Xì Dách:** `/taoban`, `/thamgia`, `/batdau`, `/rut`, `/dung`, `/trangthai`\n"
-                "**Bầu Cua:** `/taobaucua`, `/huybaucua` và các nút điều khiển trên bàn."
+                "**Bầu Cua:** Các lệnh của Bầu Cua đều dùng chung ví xu này."
             ),
             inline=False,
         )
@@ -153,14 +156,15 @@ class Economy(commands.Cog):
             ephemeral=True,
         )
 
-    @app_commands.command(name="daily", description="Nhận 5000 xu miễn phí mỗi 24 giờ")
+    @app_commands.command(name="daily", description="Nhận 10,000 xu miễn phí mỗi 24 giờ")
     async def daily(self, interaction: discord.Interaction):
-        now_ts = int(datetime.now(timezone.utc).timestamp())
+        now_dt = datetime.now(timezone.utc)
+        now_ts = int(now_dt.timestamp())
         last_ts = get_last_daily(interaction.user.id)
-        cooldown = int(timedelta(hours=24).total_seconds())
 
         if last_ts > 0:
             elapsed = now_ts - last_ts
+            cooldown = int(timedelta(hours=24).total_seconds())
             if elapsed < cooldown:
                 remain = cooldown - elapsed
                 hours, remainder = divmod(remain, 3600)
@@ -172,25 +176,31 @@ class Economy(commands.Cog):
                 return
 
         update_daily(interaction.user.id, now_ts)
-        change_balance(interaction.user.id, 5000)
-        bal = get_player(interaction.user.id)[0]
+        bal = change_balance(interaction.user.id, DAILY_REWARD)
         await interaction.response.send_message(
-            f"🎁 Bạn nhận được **5000 xu**! Số dư: **{bal:,} xu**."
+            f"🎁 Bạn nhận được **{DAILY_REWARD:,} xu**! Số dư: **{bal:,} xu**."
         )
 
     @app_commands.command(name="chuyentien", description="Chuyển xu cho người chơi khác")
-    @app_commands.describe(nguoinhan="Người bạn muốn chuyển xu", sotien="Số xu muốn chuyển (tối đa 100 triệu)")
+    @app_commands.describe(
+        nguoinhan="Người bạn muốn chuyển xu",
+        sotien="Số xu muốn chuyển (tối đa 10 tỷ)",
+    )
     async def chuyentien(
         self,
         interaction: discord.Interaction,
         nguoinhan: discord.Member,
-        sotien: app_commands.Range[int, 1, 100000000],
+        sotien: app_commands.Range[int, 1, MAX_TRANSFER_AMOUNT],
     ):
         if nguoinhan.id == interaction.user.id:
-            await interaction.response.send_message("Bạn không thể tự chuyển tiền cho chính mình.", ephemeral=True)
+            await interaction.response.send_message(
+                "Bạn không thể tự chuyển tiền cho chính mình.", ephemeral=True
+            )
             return
         if nguoinhan.bot:
-            await interaction.response.send_message("Bạn không thể chuyển tiền cho Bot.", ephemeral=True)
+            await interaction.response.send_message(
+                "Bạn không thể chuyển tiền cho Bot.", ephemeral=True
+            )
             return
 
         sender_bal = get_player(interaction.user.id)[0]
@@ -214,16 +224,18 @@ class Economy(commands.Cog):
         )
         await interaction.response.send_message(
             embed=embed,
-            view=ConfirmTransferView(interaction.user.id, nguoinhan, sotien),
+            view=ConfirmTransferView(interaction.user.id, nguoinhan, int(sotien)),
             ephemeral=True,
         )
 
     @app_commands.command(name="top", description="Bảng xếp hạng người chơi")
     @app_commands.describe(kieu="Xếp theo số xu hoặc số ván thắng")
-    @app_commands.choices(kieu=[
-        app_commands.Choice(name="Giàu nhất", value="balance"),
-        app_commands.Choice(name="Thắng nhiều nhất", value="wins"),
-    ])
+    @app_commands.choices(
+        kieu=[
+            app_commands.Choice(name="Giàu nhất", value="balance"),
+            app_commands.Choice(name="Thắng nhiều nhất", value="wins"),
+        ]
+    )
     async def top(self, interaction: discord.Interaction, kieu: app_commands.Choice[str]):
         column = "balance" if kieu.value == "balance" else "wins"
         with closing(_connect()) as conn:
