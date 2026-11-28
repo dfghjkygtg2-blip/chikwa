@@ -23,8 +23,30 @@ ITEMS = [
     ("ga", "GÀ", "#CA8A04", "#FEF9C3"),
     ("nai", "NAI", "#9333EA", "#F3E8FF"),
 ]
-ITEM_MAP = {key: (label, accent, soft) for key, label, accent, soft in ITEMS}
+ITEM_MAP: dict[str, tuple[str, str, str]] = {
+    key: (label, accent, soft) for key, label, accent, soft in ITEMS
+}
 ITEM_KEYS = [key for key, _, _, _ in ITEMS]
+
+
+def get_item_label(key: str) -> str:
+    info = ITEM_MAP.get(key)
+    if not info:
+        return key.upper()
+    label = info[0]
+    if str(label).startswith("#"):
+        for k, lbl, _, _ in ITEMS:
+            if k == key:
+                return lbl
+    return str(label)
+
+
+def format_player_bets_summary(player: "BCPlayer") -> str:
+    if not player.bets:
+        return "Chưa đặt con nào."
+    parts = [f"**{get_item_label(k)}**: `{amt:,} xu`" for k, amt in player.bets.items()]
+    status = "✅ Đã Cược xong" if player.done else "⏳ Chưa bấm Cược xong"
+    return f"{', '.join(parts)} · Tổng: **{player.total_bet():,} xu** ({status})"
 
 
 def is_dealer_out_of_money(host_id: int) -> bool:
@@ -89,7 +111,8 @@ def _draw_dice_box(draw_ctx: ImageDraw.ImageDraw, x: int, y: int, size: int, ite
         draw_ctx.text((x + (size - tw) // 2, y + (size - th) // 2 - 2), txt, fill="#FBBF24", font=f_q)
         return
 
-    label, accent, soft = ITEM_MAP[item_key]
+    label = get_item_label(item_key)
+    _, accent, soft = ITEM_MAP[item_key]
     draw_ctx.rounded_rectangle([x + 6, y + 6, x + size - 6, y + size - 6], radius=10, fill=soft, outline=accent, width=2)
     _draw_symbol(draw_ctx, item_key, x + size // 2, y + size // 2 - 8, size=34)
     f_lbl = _load_font(15, bold=True)
@@ -287,7 +310,7 @@ def create_bc_embed(game: BauCuaGame) -> discord.Embed:
         desc = (
             f"### VÁN #{game.round_num} — ĐANG NHẬN CƯỢC\n"
             f"• Tối đa **{MAX_PLAYERS} người chơi** đặt cược cùng lúc (1–3 con, mỗi con `1` – `{MAX_BET:,} xu`).\n"
-            f"• Cược được giữ kín — chỉ hiện **tổng tiền cược** của từng người.\n"
+            f"• Cược được giữ kín — bấm **Cược của tôi** để kiểm tra các con đã đặt.\n"
             f"• Sau khi đặt xong, bấm **Cược xong** (`{ready_cnt}/{len(game.players)}` người đã xác nhận).\n"
             f"• Khi tất cả đã bấm **Cược xong**, Nhà cái <@{game.host_id}> mới bấm **Xóc đĩa**."
         )
@@ -299,7 +322,7 @@ def create_bc_embed(game: BauCuaGame) -> discord.Embed:
         )
         color = discord.Color.gold()
     elif game.phase == "ended":
-        dice_names = " - ".join(ITEM_MAP[k][1] for k in game.dice) if game.dice else "Chưa mở"
+        dice_names = " - ".join(get_item_label(k) for k in game.dice) if game.dice else "Chưa mở"
         extra = ("\n" + "\n".join(game.last_summary)) if game.last_summary else ""
         desc = (
             f"### VÁN #{game.round_num} — KẾT THÚC BÀN\n"
@@ -308,7 +331,7 @@ def create_bc_embed(game: BauCuaGame) -> discord.Embed:
         )
         color = discord.Color.red()
     else:
-        dice_names = " - ".join(ITEM_MAP[k][1] for k in game.dice)
+        dice_names = " - ".join(get_item_label(k) for k in game.dice)
         extra = ("\n" + "\n".join(game.last_summary)) if game.last_summary else ""
         desc = f"### VÁN #{game.round_num} — KẾT QUẢ: **{dice_names}**{extra}"
         color = discord.Color.green()
@@ -319,7 +342,7 @@ def create_bc_embed(game: BauCuaGame) -> discord.Embed:
 
 
 def create_round_result_embed(game: BauCuaGame, finished_round: int, dealer_broke: bool) -> discord.Embed:
-    dice_names = " - ".join(ITEM_MAP[k][1] for k in game.dice) if game.dice else "Không có"
+    dice_names = " - ".join(get_item_label(k) for k in game.dice) if game.dice else "Không có"
     dealer_bal = get_balance(game.host_id)
     d_sign = "+" if game.last_dealer_net > 0 else ""
 
@@ -340,12 +363,6 @@ def create_round_result_embed(game: BauCuaGame, finished_round: int, dealer_brok
 
 
 def settle_baucua_round(game: BauCuaGame) -> bool:
-    """
-    Ví dụ: đặt 30,000 xu vào Cá, đĩa ra 2 con Cá (count = 2):
-    - Tiền cái trả thêm (thưởng): 30,000 * 2 = 60,000 xu
-    - Tổng người chơi nhận về: 30,000 + 60,000 = 90,000 xu (stake * (1 + count))
-    - Lãi ròng người chơi: +60,000 xu
-    """
     game.dice = [random.choice(ITEM_KEYS) for _ in range(3)]
     game.last_summary = []
     game.last_dealer_net = 0
@@ -363,16 +380,18 @@ def settle_baucua_round(game: BauCuaGame) -> bool:
         total_from_dealer = 0
         dealer_change = 0
         hit_parts = []
+        bet_parts = [f"{get_item_label(k)}: {amt:,}" for k, amt in p.bets.items()]
 
         for key, stake in p.bets.items():
             count = game.dice.count(key)
+            item_lbl = get_item_label(key)
             if count > 0:
                 from_dealer = stake * count
                 payout = stake + from_dealer
                 total_from_dealer += from_dealer
                 total_payout_to_player += payout
                 dealer_change -= from_dealer
-                hit_parts.append(f"{ITEM_MAP[key][1]} x{count} (nhận {payout:,} xu)")
+                hit_parts.append(f"{item_lbl} x{count} (nhận {payout:,} xu)")
             else:
                 dealer_change += stake
 
@@ -386,17 +405,18 @@ def settle_baucua_round(game: BauCuaGame) -> bool:
         p.last_net = net
 
         hit_note = f" [{', '.join(hit_parts)}]" if hit_parts else ""
+        bet_note = f" *(đặt: {', '.join(bet_parts)})*" if bet_parts else ""
         if net > 0:
             record_result(uid, "win")
             game.last_summary.append(
-                f"🏆 <@{uid}> thắng **+{net:,} xu** (nhận **{total_payout_to_player:,} xu**, cái thưởng **+{total_from_dealer:,} xu**){hit_note}"
+                f"🏆 <@{uid}> thắng **+{net:,} xu** (nhận **{total_payout_to_player:,} xu**, cái thưởng **+{total_from_dealer:,} xu**){hit_note}{bet_note}"
             )
         elif net < 0:
             record_result(uid, "loss")
-            game.last_summary.append(f"💸 <@{uid}> thua **{net:,} xu** (mất cược {total_stake:,} xu){hit_note}")
+            game.last_summary.append(f"💸 <@{uid}> thua **{net:,} xu** (mất cược {total_stake:,} xu){hit_note}{bet_note}")
         else:
             record_result(uid, "draw")
-            game.last_summary.append(f"🤝 <@{uid}> hòa (**0 xu**){hit_note}")
+            game.last_summary.append(f"🤝 <@{uid}> hòa (**0 xu**){hit_note}{bet_note}")
 
     dealer_broke = is_dealer_out_of_money(game.host_id)
     game.phase = "ended" if dealer_broke else "finished"
@@ -453,7 +473,7 @@ class BetAmountModal(discord.ui.Modal):
     )
 
     def __init__(self, game: BauCuaGame, item_key: str):
-        label = ITEM_MAP[item_key][1]
+        label = get_item_label(item_key)
         super().__init__(title=f"Đặt cược: {label}")
         self.game = game
         self.item_key = item_key
@@ -515,10 +535,12 @@ class BetAmountModal(discord.ui.Modal):
         player.bets[self.item_key] = amount
         player.done = False
 
+        item_label = get_item_label(self.item_key)
         bot = interaction.client
         await interaction.response.send_message(
-            f"✅ Bạn đã đặt **{amount:,} xu** vào **{ITEM_MAP[self.item_key][1]}** "
-            f"(đang chọn **{len(player.bets)}/{MAX_CHOICES} con**, tổng: **{player.total_bet():,} xu**). "
+            f"✅ Bạn đã đặt **{amount:,} xu** vào **{item_label}** "
+            f"(đang chọn **{len(player.bets)}/{MAX_CHOICES} con**).\n"
+            f"📌 **Cược hiện tại của bạn:** {format_player_bets_summary(player)}\n"
             f"Nhớ bấm **Cược xong** khi hoàn tất!",
             ephemeral=True,
         )
@@ -623,6 +645,21 @@ class BauCuaView(discord.ui.View):
             except discord.HTTPException:
                 pass
 
+    @discord.ui.button(label="Cược của tôi", style=discord.ButtonStyle.secondary, emoji="🧾", row=1)
+    async def my_bets_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        game = bc_games.get(interaction.channel_id)
+        if not game or game is not self.game:
+            await interaction.response.send_message("Bàn này không còn tồn tại.", ephemeral=True)
+            return
+        player = game.players.get(interaction.user.id)
+        if not player:
+            await interaction.response.send_message("Bạn chưa tham gia bàn này.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            f"🧾 **Cược của bạn ở Ván #{game.round_num}:** {format_player_bets_summary(player)}",
+            ephemeral=True,
+        )
+
     @discord.ui.button(label="Cược xong", style=discord.ButtonStyle.success, emoji="✅", row=1)
     async def done_bet_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         game = bc_games.get(interaction.channel_id)
@@ -648,7 +685,7 @@ class BauCuaView(discord.ui.View):
             else ""
         )
         await interaction.response.send_message(
-            f"✅ Bạn đã xác nhận **Cược xong** (tổng: **{player.total_bet():,} xu**).{ready_msg}",
+            f"✅ Bạn đã xác nhận **Cược xong**: {format_player_bets_summary(player)}.{ready_msg}",
             ephemeral=True,
         )
         if interaction.message is not None:
@@ -661,7 +698,7 @@ class BauCuaView(discord.ui.View):
             except discord.HTTPException:
                 pass
 
-    @discord.ui.button(label="Xóa cược", style=discord.ButtonStyle.secondary, emoji="🧹", row=1)
+    @discord.ui.button(label="Xóa cược", style=discord.ButtonStyle.secondary, emoji="🧹", row=2)
     async def clear_bet_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
         game = bc_games.get(interaction.channel_id)
         if not game or game is not self.game or game.phase != "waiting":
