@@ -259,6 +259,7 @@ class BauCuaGame:
     players: dict[int, BCPlayer] = field(default_factory=dict)
     dice: list[str] = field(default_factory=list)
     last_summary: list[str] = field(default_factory=list)
+    last_dealer_net: int = 0
 
     def all_players_ready(self) -> bool:
         if not self.players:
@@ -270,6 +271,7 @@ class BauCuaGame:
         self.phase = "waiting"
         self.dice = []
         self.last_summary = []
+        self.last_dealer_net = 0
         for p in self.players.values():
             p.bets = {}
             p.done = False
@@ -316,6 +318,27 @@ def create_bc_embed(game: BauCuaGame) -> discord.Embed:
     return embed
 
 
+def create_round_result_embed(game: BauCuaGame, finished_round: int, dealer_broke: bool) -> discord.Embed:
+    dice_names = " - ".join(ITEM_MAP[k][1] for k in game.dice) if game.dice else "Không có"
+    dealer_bal = get_balance(game.host_id)
+    d_sign = "+" if game.last_dealer_net > 0 else ""
+
+    lines = game.last_summary if game.last_summary else ["*Không có người chơi đặt cược trong ván này.*"]
+    desc = (
+        f"**Kết quả 3 mặt:** **{dice_names}**\n\n"
+        f"**Chi tiết thắng / thua:**\n" + "\n".join(lines) + "\n\n"
+        f"👑 **Nhà cái <@{game.host_id}>:** `{d_sign}{game.last_dealer_net:,} xu` · Số dư: **{dealer_bal:,} xu**"
+    )
+    if dealer_broke:
+        desc += "\n⛔ **Nhà cái đã hết tiền (`<= 0 xu`) — bàn kết thúc.**"
+
+    return discord.Embed(
+        title=f"📣 KẾT QUẢ VÁN #{finished_round} — BẦU CUA TÔM CÁ",
+        description=desc,
+        color=discord.Color.red() if dealer_broke else discord.Color.gold(),
+    )
+
+
 def settle_baucua_round(game: BauCuaGame) -> bool:
     """
     Ví dụ: đặt 30,000 xu vào Cá, đĩa ra 2 con Cá (count = 2):
@@ -325,6 +348,7 @@ def settle_baucua_round(game: BauCuaGame) -> bool:
     """
     game.dice = [random.choice(ITEM_KEYS) for _ in range(3)]
     game.last_summary = []
+    game.last_dealer_net = 0
 
     ensure_player(game.host_id)
 
@@ -356,6 +380,7 @@ def settle_baucua_round(game: BauCuaGame) -> bool:
             change_balance(uid, total_payout_to_player)
         if dealer_change != 0:
             change_balance(game.host_id, dealer_change)
+            game.last_dealer_net += dealer_change
 
         net = total_payout_to_player - total_stake
         p.last_net = net
@@ -364,14 +389,14 @@ def settle_baucua_round(game: BauCuaGame) -> bool:
         if net > 0:
             record_result(uid, "win")
             game.last_summary.append(
-                f"• <@{uid}>: **+{net:,} xu** (nhận **{total_payout_to_player:,} xu**, cái trả thêm **+{total_from_dealer:,} xu**){hit_note}"
+                f"🏆 <@{uid}> thắng **+{net:,} xu** (nhận **{total_payout_to_player:,} xu**, cái thưởng **+{total_from_dealer:,} xu**){hit_note}"
             )
         elif net < 0:
             record_result(uid, "loss")
-            game.last_summary.append(f"• <@{uid}>: **{net:,} xu**{hit_note}")
+            game.last_summary.append(f"💸 <@{uid}> thua **{net:,} xu** (mất cược {total_stake:,} xu){hit_note}")
         else:
             record_result(uid, "draw")
-            game.last_summary.append(f"• <@{uid}>: **Hòa (0 xu)**{hit_note}")
+            game.last_summary.append(f"🤝 <@{uid}> hòa (**0 xu**){hit_note}")
 
     dealer_broke = is_dealer_out_of_money(game.host_id)
     game.phase = "ended" if dealer_broke else "finished"
@@ -386,6 +411,35 @@ def refund_all_waiting_bets(game: BauCuaGame):
                 change_balance(uid, refund)
             p.bets.clear()
             p.done = False
+
+
+async def _push_fresh_board_to_bottom(
+    bot,
+    channel: Optional[discord.abc.Messageable],
+    old_message: Optional[discord.Message],
+    game: BauCuaGame,
+    view: Optional[discord.ui.View],
+    content: Optional[str] = None,
+):
+    if old_message is not None:
+        try:
+            await old_message.delete()
+        except discord.HTTPException:
+            try:
+                await old_message.edit(view=None)
+            except discord.HTTPException:
+                pass
+
+    if channel is not None:
+        try:
+            await channel.send(
+                content=content,
+                embed=create_bc_embed(game),
+                view=view,
+                file=build_baucua_file(bot, game),
+            )
+        except discord.HTTPException:
+            pass
 
 
 # ---------- Modal nhập số tiền cho 1 con ----------
@@ -735,36 +789,40 @@ class StopShakeView(discord.ui.View):
             await interaction.response.send_message("Đĩa chưa được xóc hoặc đã mở rồi.", ephemeral=True)
             return
 
+        finished_round = game.round_num
         dealer_broke = settle_baucua_round(game)
         bot = interaction.client
+        channel = interaction.channel
+        old_msg = interaction.message
+
+        await interaction.response.send_message("🛑 Đã mở đĩa, công bố kết quả và đẩy bàn xuống dưới!", ephemeral=True)
+
+        if channel is not None:
+            try:
+                await channel.send(embed=create_round_result_embed(game, finished_round, dealer_broke))
+            except discord.HTTPException:
+                pass
 
         if dealer_broke:
             bc_games.pop(interaction.channel_id, None)
-            await interaction.response.send_message(
-                "🛑 Đã mở đĩa! **Nhà cái đã hết tiền (`<= 0 xu`) nên bàn Bầu Cua kết thúc.**",
-                ephemeral=False,
+            await _push_fresh_board_to_bottom(
+                bot,
+                channel,
+                old_msg,
+                game,
+                view=None,
+                content=f"⛔ **Nhà cái <@{game.host_id}> đã hết tiền (`<= 0 xu`), bàn Bầu Cua kết thúc.**",
             )
-            if interaction.message is not None:
-                try:
-                    await interaction.message.edit(
-                        embed=create_bc_embed(game),
-                        view=None,
-                        attachments=[build_baucua_file(bot, game)],
-                    )
-                except discord.HTTPException:
-                    pass
             return
 
-        await interaction.response.send_message("🛑 Đã dừng đĩa và tính tiền xong!", ephemeral=True)
-        if interaction.message is not None:
-            try:
-                await interaction.message.edit(
-                    embed=create_bc_embed(game),
-                    view=NextRoundView(game),
-                    attachments=[build_baucua_file(bot, game)],
-                )
-            except discord.HTTPException:
-                pass
+        await _push_fresh_board_to_bottom(
+            bot,
+            channel,
+            old_msg,
+            game,
+            view=NextRoundView(game),
+            content=f"🎲 **Tổng kết Ván #{finished_round}** — Nhà cái bấm **Ván mới** để đẩy bàn nhận cược xuống dưới hoặc **Đóng bàn**.",
+        )
 
 
 class NextRoundView(discord.ui.View):
@@ -782,56 +840,40 @@ class NextRoundView(discord.ui.View):
             await interaction.response.send_message("Chỉ Nhà cái mới được mở ván tiếp theo.", ephemeral=True)
             return
 
+        bot = interaction.client
+        channel = interaction.channel
+        old_msg = interaction.message
+
         if is_dealer_out_of_money(game.host_id):
             game.phase = "ended"
-            bot = interaction.client
             bc_games.pop(interaction.channel_id, None)
             await interaction.response.send_message(
                 "⛔ Nhà cái đã hết tiền (`<= 0 xu`), không thể mở ván mới — bàn đã kết thúc.",
                 ephemeral=True,
             )
-            if interaction.message is not None:
-                try:
-                    await interaction.message.edit(view=None)
-                except discord.HTTPException:
-                    pass
-            if interaction.channel is not None:
-                try:
-                    await interaction.channel.send(
-                        content=f"⛔ **Nhà cái <@{game.host_id}> đã hết tiền, bàn Bầu Cua kết thúc.**",
-                        embed=create_bc_embed(game),
-                        file=build_baucua_file(bot, game),
-                    )
-                except discord.HTTPException:
-                    pass
+            await _push_fresh_board_to_bottom(
+                bot,
+                channel,
+                old_msg,
+                game,
+                view=None,
+                content=f"⛔ **Nhà cái <@{game.host_id}> đã hết tiền, bàn Bầu Cua kết thúc.**",
+            )
             return
 
         game.reset_next_round()
-        bot = interaction.client
-
-        if interaction.message is not None:
-            try:
-                await interaction.message.delete()
-            except discord.HTTPException:
-                try:
-                    await interaction.message.edit(view=None)
-                except discord.HTTPException:
-                    pass
-
         await interaction.response.send_message(
-            f"🔁 Đã mở **Ván #{game.round_num}** ngay bên dưới!",
+            f"🔁 Đã đẩy **Ván #{game.round_num}** xuống dưới cùng!",
             ephemeral=True,
         )
-
-        if interaction.channel is not None:
-            try:
-                await interaction.channel.send(
-                    embed=create_bc_embed(game),
-                    view=BauCuaView(game),
-                    file=build_baucua_file(bot, game),
-                )
-            except discord.HTTPException:
-                pass
+        await _push_fresh_board_to_bottom(
+            bot,
+            channel,
+            old_msg,
+            game,
+            view=BauCuaView(game),
+            content=f"🎲 **Bắt đầu Ván #{game.round_num}!** Mời người chơi chọn con & đặt cược.",
+        )
 
     @discord.ui.button(label="Đóng bàn", style=discord.ButtonStyle.danger, emoji="🗑️")
     async def close_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
