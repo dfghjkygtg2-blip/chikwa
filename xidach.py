@@ -1075,7 +1075,7 @@ class PlayerTurnView(discord.ui.View):
                 interaction,
                 game,
                 view=PlayerTurnView(game, interaction.user.id),
-                content=f"🃏 <@{interaction.user.id}> vừa rút bài (đang có **{pts} nút**). Lượt của <@{interaction.user.id}>.",
+                content=f"🃏 <@{interaction.user.id}> vừa rút thêm 1 lá bài. Vẫn đang là lượt của <@{interaction.user.id}>.",
             )
 
     @discord.ui.button(label="Dừng", style=discord.ButtonStyle.secondary, emoji="✋")
