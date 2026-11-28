@@ -4,8 +4,9 @@ from pathlib import Path
 DB_PATH = Path(__file__).with_name("xidach.sqlite3")
 DEFAULT_START_BALANCE = 10000
 
-conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+conn = sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
 conn.execute("PRAGMA journal_mode=WAL;")
+conn.execute("PRAGMA busy_timeout=30000;")
 
 
 def init_db():
@@ -44,7 +45,7 @@ def ensure_player(user_id: int):
 
 
 def get_player(user_id: int) -> tuple[int, int, int, int]:
-    """Trả về đúng 4 giá trị (balance, wins, losses, draws) để tương thích economy.py."""
+    """Trả về (balance, wins, losses, draws)."""
     ensure_player(user_id)
     row = conn.execute(
         "SELECT balance, wins, losses, draws FROM players WHERE user_id = ?",
